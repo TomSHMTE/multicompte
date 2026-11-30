@@ -131,6 +131,7 @@
         return 'e' + Math.floor(diff / Math.max(2, t.every || 2));
       case 'event':
         if (!t.from || !t.to || key < t.from || key > t.to) return null;
+        if (t.endAt && key === gameDay() && Date.now() >= t.endAt) return null; // terminé à l'heure près
         return t.once ? 'p' + t.from : 'd' + key; // « une seule fois » : un seul compteur pour toute la période
     }
     return null;
@@ -152,9 +153,27 @@
         var n = Math.max(2, t.every || 2);
         var left = n - ((dayNum(key) - dayNum(t.start || key)) % n);
         return 'Tous les ' + n + ' j · reset ' + (left === 1 ? 'cette nuit' : 'dans ' + left + ' j');
-      case 'event': return 'Jusqu’au ' + fmtDay(t.to, { day: 'numeric', month: 'short' }) + (t.once ? ' · sans remise à zéro' : '');
+      case 'event': return (t.endAt ? 'Fin dans ' + fmtLeft(t.endAt - Date.now()) : 'Jusqu’au ' + fmtDay(t.to, { day: 'numeric', month: 'short' })) + (t.once ? ' · sans remise à zéro' : '');
     }
     return '';
+  }
+  // Durée restante façon jeu : « 2 j 5 h », « 5 h 20 min », « 12 min ».
+  function fmtLeft(ms) {
+    var m = Math.max(0, Math.ceil(ms / 60000)), d = Math.floor(m / 1440), hh = Math.floor(m % 1440 / 60), mm = m % 60;
+    if (d) return d + ' j' + (hh ? ' ' + hh + ' h' : '');
+    if (hh) return hh + ' h' + (mm ? ' ' + pad(mm) + ' min' : '');
+    return mm + ' min';
+  }
+  function fmtEnd(ms) {
+    var d = new Date(ms);
+    return d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }) + ' à ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  // Fin calculée depuis « pendant X jours et Y heures » ; garde la fin enregistrée si on n'a pas retouché la durée.
+  function formEndAt(f) {
+    if (f.endMode !== 'duree') return null;
+    if (!f.durTouched && f.endAt) return f.endAt;
+    var ms = ((+f.durD || 0) * 24 + (+f.durH || 0)) * 3600000;
+    return ms > 0 ? Date.now() + ms : null;
   }
   function statsFor(key, filterTab) {
     var done = 0, total = 0, acc = {};
@@ -864,18 +883,25 @@
     var f = {
       id: t ? t.id : null, name: '', note: '', type: 'daily', days: [weekday(today)], resetDay: 0,
       every: 2, start: today, from: today, to: keyFromNum(dayNum(today) + 6), reps: 1, time: '', remindBefore: -1,
-      allAccounts: true, accounts: data.accounts.map(function (a) { return a.id; })
+      allAccounts: true, accounts: data.accounts.map(function (a) { return a.id; }),
+      endMode: 'duree', durD: '', durH: '', durTouched: false, endAt: null
     };
     if (t) {
       f = Object.assign(f, JSON.parse(JSON.stringify(t)));
       if (f.allAccounts) f.accounts = data.accounts.map(function (a) { return a.id; });
+      f.endMode = t.type === 'event' && !t.endAt ? 'dates' : 'duree';
+      if (t.endAt) {
+        var left = Math.max(0, t.endAt - Date.now()), hTot = Math.floor(left / 3600000);
+        f.durD = String(Math.floor(hTot / 24)); f.durH = String(hTot % 24);
+      }
     }
     return f;
   }
   function formIssues(f) {
     if (!f.name.trim()) return 'Donne un nom à la tâche';
     if (f.type === 'days' && !f.days.length) return 'Choisis au moins un jour';
-    if (f.type === 'event' && (!f.from || !f.to || f.from > f.to)) return 'Vérifie les dates';
+    if (f.type === 'event' && f.endMode === 'duree') { if (!formEndAt(f)) return 'Indique la durée restante'; }
+    else if (f.type === 'event' && (!f.from || !f.to || f.from > f.to)) return 'Vérifie les dates';
     if (!f.allAccounts && !f.accounts.length) return 'Sélectionne au moins un compte';
     return null;
   }
@@ -906,8 +932,19 @@
         '<button data-act="every" data-v="-1" aria-label="Moins">−</button><button data-act="every" data-v="1" aria-label="Plus">+</button></div>';
     }
     if (f.type === 'event') {
-      h += '<div class="grid2"><div class="field"><label class="hint" for="f-from">Du</label><input type="date" id="f-from" class="input" data-field="from" value="' + esc(f.from) + '"></div>' +
-        '<div class="field"><label class="hint" for="f-to">Au</label><input type="date" id="f-to" class="input" data-field="to" value="' + esc(f.to) + '"></div></div>' +
+      var dur = f.endMode === 'duree';
+      h += '<div class="seg" role="group" aria-label="Fin de l’événement">' +
+        '<button class="seg-btn' + (dur ? ' on' : '') + '" data-act="endMode" data-v="duree" aria-pressed="' + dur + '">Durée restante</button>' +
+        '<button class="seg-btn' + (!dur ? ' on' : '') + '" data-act="endMode" data-v="dates" aria-pressed="' + !dur + '">Du … au …</button></div>';
+      if (dur) {
+        h += '<div class="grid2"><div class="field"><label class="hint" for="f-durd">Pendant (jours)</label><input id="f-durd" class="input" inputmode="numeric" autocomplete="off" placeholder="0" data-field="durD" value="' + esc(f.durD) + '"></div>' +
+          '<div class="field"><label class="hint" for="f-durh">et (heures)</label><input id="f-durh" class="input" inputmode="numeric" autocomplete="off" placeholder="0" data-field="durH" value="' + esc(f.durH) + '"></div></div>' +
+          '<span class="hint" id="f-endinfo">' + endInfo(f) + '</span>';
+      } else {
+        h += '<div class="grid2"><div class="field"><label class="hint" for="f-from">Du</label><input type="date" id="f-from" class="input" data-field="from" value="' + esc(f.from) + '"></div>' +
+          '<div class="field"><label class="hint" for="f-to">Au</label><input type="date" id="f-to" class="input" data-field="to" value="' + esc(f.to) + '"></div></div>';
+      }
+      h +=
         '<span class="hint">Remise à zéro :</span><div class="grid2">' +
         '<button class="choice' + (!f.once ? ' on' : '') + '" data-act="once" data-v="0" aria-pressed="' + !f.once + '">Chaque jour</button>' +
         '<button class="choice' + (f.once ? ' on' : '') + '" data-act="once" data-v="1" aria-pressed="' + !!f.once + '">Jamais (toute la période)</button></div>';
@@ -917,7 +954,8 @@
       weekly: 'À faire une fois par semaine. Remise à zéro le ' + DAYS[f.resetDay][1] + '.',
       days: f.days.length ? 'Apparaît le ' + f.days.slice().sort().map(function (d) { return DAYS[d][1]; }).join(', ') + '.' : 'Choisis au moins un jour.',
       every: 'À faire une fois tous les ' + f.every + ' jours' + (editing ? '.' : ', à partir d’aujourd’hui.'),
-      event: f.once ? 'Objectif à atteindre une seule fois entre ces deux dates : l’avancement se cumule jusqu’à la fin, sans remise à zéro.' : 'À faire chaque jour entre ces deux dates, puis la tâche disparaît.'
+      event: (f.once ? 'Objectif à atteindre une seule fois : l’avancement se cumule jusqu’à la fin, sans remise à zéro.' : 'À faire chaque jour jusqu’à la fin.') +
+        (f.endMode === 'duree' ? ' La tâche disparaît à l’heure exacte de fin.' : ' La tâche disparaît après le dernier jour.')
     }[f.type];
     h += '<span class="hint">' + summary + '</span></div>';
 
@@ -963,8 +1001,15 @@
     h += '<div class="footer"><button class="btn primary" id="f-save" data-act="taskSave"' + (issue ? ' disabled' : '') + '>' + esc(label) + '</button></div></div>';
     return h;
   }
+  function endInfo(f) {
+    var e = formEndAt(f);
+    if (!e) return 'Recopie le compteur du jeu (ex. 2 jours et 5 heures).';
+    return 'Fin : <b>' + esc(fmtEnd(e)) + '</b>' + (f.durTouched || !f.endAt ? '' : ' (enregistrée)');
+  }
   function refreshSaveBtn() {
     var b = document.getElementById('f-save');
+    var info = document.getElementById('f-endinfo');
+    if (info && ui.form) info.innerHTML = endInfo(ui.form);
     if (!b || !ui.form) return;
     var f = ui.form, issue = formIssues(f);
     var n = f.allAccounts ? data.accounts.length : f.accounts.length;
@@ -980,6 +1025,13 @@
       reps: Math.max(1, Math.min(100000, f.reps || 1)), allAccounts: f.allAccounts, accounts: f.allAccounts ? [] : f.accounts.slice(),
       time: f.time || '', remindBefore: f.time ? f.remindBefore : -1
     };
+    var endAt = t.type === 'event' ? formEndAt(f) : null;
+    if (endAt) {
+      // Fin exacte : le dernier jour de jeu est celui qui contient l'heure de fin.
+      t.endAt = endAt;
+      t.to = new Date(endAt - 1).toISOString().slice(0, 10);
+      if (!f.id || !t.from || t.from > gameDay()) t.from = gameDay();
+    }
     if (t.time && t.remindBefore >= 0) ensureNotifPermission(true);
     var i = data.tasks.findIndex(function (x) { return x.id === t.id; });
     if (i >= 0 && ui.migrateOnce) {
@@ -1615,7 +1667,7 @@
   }
   function shareTasks() {
     var tasks = data.tasks.map(function (t) {
-      return { name: t.name, note: t.note, type: t.type, days: t.days, resetDay: t.resetDay, every: t.every, from: t.from, to: t.to, once: !!t.once, reps: t.reps, time: t.time || '', remindBefore: t.time ? t.remindBefore : -1 };
+      return { name: t.name, note: t.note, type: t.type, days: t.days, resetDay: t.resetDay, every: t.every, from: t.from, to: t.to, endAt: t.endAt || null, once: !!t.once, reps: t.reps, time: t.time || '', remindBefore: t.time ? t.remindBefore : -1 };
     });
     shareText('Ma liste de tâches Multicompte',
       'Ma liste de tâches Multicompte. Dans l’appli : Réglages > Importer, puis colle tout ce message.\n\n' + encode({ kind: 'tasks', v: 2, tasks: tasks,
@@ -1668,7 +1720,7 @@
           id: uid(), name: String(t.name || 'Tâche').slice(0, 60), note: String(t.note || '').slice(0, 60),
           type: ['daily', 'weekly', 'days', 'every', 'event'].indexOf(t.type) >= 0 ? t.type : 'daily',
           days: Array.isArray(t.days) ? t.days : [0], resetDay: t.resetDay || 0, every: Math.max(2, t.every || 2), start: today,
-          from: t.from || today, to: t.to || today, once: t.type === 'event' && !!t.once, reps: Math.max(1, Math.min(100000, t.reps || 1)), allAccounts: true, accounts: [],
+          from: t.from || today, to: t.to || today, endAt: t.type === 'event' && +t.endAt > 0 ? +t.endAt : null, once: t.type === 'event' && !!t.once, reps: Math.max(1, Math.min(100000, t.reps || 1)), allAccounts: true, accounts: [],
           time: /^\d\d:\d\d$/.test(t.time || '') ? t.time : '', remindBefore: /^\d\d:\d\d$/.test(t.time || '') && t.remindBefore >= 0 ? +t.remindBefore : -1
         });
       });
@@ -1740,7 +1792,7 @@
         if (at <= now) continue;
         var key = occ.toISOString().slice(0, 10);
         var per = periodOf(t, key);
-        if (!per) continue;
+        if (!per || (t.endAt && occ.getTime() >= t.endAt)) continue;
         var accs = taskAccounts(t);
         var todo = accs.filter(function (a) { return getCount(per, t, a) < reps(t); }).length;
         if (!accs.length || !todo) continue;
@@ -1858,6 +1910,7 @@
     dot: function (el) { cycleDot(el.dataset.task, el.dataset.acc); },
     all: function (el) { toggleAll(el.dataset.task); },
     freq: function (el) { ui.form.type = el.dataset.v; render(); },
+    endMode: function (el) { ui.form.endMode = el.dataset.v; render(); },
     day: function (el) {
       var f = ui.form, d = +el.dataset.v;
       if (f.type === 'weekly') f.resetDay = d;
@@ -1968,6 +2021,11 @@
     else if (f === 'importText') { ui.importText = el.value; }
     else if (ui.evForm && f === 'evName') { ui.evForm.name = el.value; refreshEvSave(); }
     else if (ui.evForm && f === 'evNote') { ui.evForm.note = el.value; }
+    else if ((f === 'durD' || f === 'durH') && ui.form) {
+      var clean = el.value.replace(/\D/g, '').slice(0, f === 'durD' ? 3 : 4);
+      if (clean !== el.value) el.value = clean;
+      ui.form[f] = clean; ui.form.durTouched = true; refreshSaveBtn();
+    }
     else if (f === 'reps' && ui.form) { var rv = parseInt(el.value.replace(/\D/g, ''), 10); ui.form.reps = Math.max(1, Math.min(100000, rv || 1)); }
     else if (f === 'resDraft') { ui.resDraft = el.value; var rb = document.getElementById('res-add'); if (rb) rb.disabled = !el.value.trim(); }
     else if (f === 'resName') { var rr = data.resources.filter(function (x) { return x.id === el.dataset.v; })[0]; if (rr && el.value.trim()) { rr.name = el.value.trim(); save(); } }
@@ -2100,7 +2158,13 @@
       LN.checkExactNotificationSetting().then(function (r) { var ch = ui.exact !== r.exact_alarm; ui.exact = r.exact_alarm; if (ch) queueReminders(); render(); }, function () { render(); });
     } else render();
   });
-  setInterval(function () { if (!drag && checkDay()) render(); }, 30000);
+  function endedCount() { var now = Date.now(); return data.tasks.filter(function (t) { return t.endAt && now >= t.endAt; }).length; }
+  var lastEnded = endedCount();
+  setInterval(function () {
+    if (drag) return;
+    var e = endedCount(), changed = e !== lastEnded; lastEnded = e;
+    if (checkDay() || changed) render();
+  }, 30000);
 
   render();
   queueReminders();
